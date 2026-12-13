@@ -1,0 +1,11 @@
+# vm-edge — OpenVPN/PAM, serviços auxiliares e WAF
+etc/openvpn/server/server.conf
+etc/openvpn/server/ocsp-verify.sh
+etc/openvpn/server/client-connect.sh
+etc/pam.d/openvpn
+etc/systemd/system/crl-update.service
+etc/systemd/system/crl-update.timer
+etc/systemd/system/vpn-forward.service
+usr/local/sbin/crl-update
+opt/cc/waf/compose.yaml
+opt/cc/waf/security-headers.conf

@@ -1,0 +1,46 @@
+# Credenciais, material criptográfico e estado local
+/secrets/
+/state/
+/seed/
+/infra/cc2
+/infra/cc2.pub
+/.ssh/
+/.cc-integrity/
+.pgpass
+.env
+.env.*
+*.key
+*.pem
+*.crt
+*.cer
+*.csr
+*.crl
+*.gpg
+*.age
+*.pub
+*.pass
+*.totp
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+id_ecdsa*
+
+# Registos e artefactos gerados pelo laboratório
+/docs/evidencias/
+*.pcap
+*.pcapng
+*.log
+*.qcow2
+*.raw
+*.iso
+*.vmdk
+*.vdi
+*.img
+
+# Ferramentas locais
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.DS_Store

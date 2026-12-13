@@ -1,0 +1,37 @@
+# Serviços públicos da PKI na vm-pki. O script pki arranca-os com CA_UID/CA_GID
+# do utilizador ca, o único que consegue ler /srv/pki/ocsp.
+name: pki
+services:
+  # Responder OCSP (RFC 6960) com certificado delegado; lê uma cópia do índice da CA
+  # intermédia, atualizada e recarregada pelo script pki após cada emissão/revogação.
+  # Não é publicado: o responder do OpenSSL atende um cliente de cada vez e espera
+  # indefinidamente por um pedido, por isso só recebe pedidos completos do nginx.
+  ocsp:
+    build: ./ocsp
+    user: "${CA_UID:?}:${CA_GID:?}"
+    command: [openssl, ocsp, -port, "8888", -index, /ocsp/index.txt,
+              -CA, /ocsp/int.pem, -rsigner, /ocsp/ocsp.crt, -rkey, /ocsp/ocsp.key,
+              -nmin, "60", -ignore_err]
+    volumes:
+      - /srv/pki/ocsp:/ocsp:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+
+  # nginx: CRL e certificados da CA em TCP 80 (CDP e AIA caIssuers) e proxy para
+  # o OCSP em TCP 8888, com limites de tempo e de tamanho para clientes lentos.
+  http:
+    image: nginxinc/nginx-unprivileged:alpine
+    volumes:
+      - /srv/pki/public:/usr/share/nginx/html:ro
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      - "80:8080"
+      - "8888:8081"
+    depends_on: [ocsp]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped

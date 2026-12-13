@@ -1,0 +1,61 @@
+# CA intermédia (emissora) do laboratório de CC: certificados de serviço, de cliente
+# e do responder OCSP. SAN é passado pelo script pki na variável de ambiente SAN.
+
+[ ca ]
+default_ca = int_ca
+
+[ int_ca ]
+dir               = /srv/pki/int
+database          = $dir/index.txt
+serial            = $dir/serial
+crlnumber         = $dir/crlnumber
+new_certs_dir     = $dir/newcerts
+certificate       = $dir/int.crt
+private_key       = $dir/private/int.key
+default_md        = sha384
+default_days      = 90
+default_crl_days  = 7
+preserve          = no
+copy_extensions   = none
+policy            = policy_leaf
+
+[ policy_leaf ]
+organizationName  = optional
+commonName        = supplied
+
+[ req ]
+distinguished_name = req_dn
+string_mask        = utf8only
+default_md         = sha384
+
+[ req_dn ]
+
+# Servidores TLS: WAF, API, PostgreSQL, OpenVPN (90 dias)
+[ server_cert ]
+basicConstraints       = critical, CA:FALSE
+keyUsage               = critical, digitalSignature
+extendedKeyUsage       = serverAuth
+subjectKeyIdentifier   = hash
+authorityKeyIdentifier = keyid:always
+subjectAltName         = $ENV::SAN
+crlDistributionPoints  = URI:http://ca.lab.cc.internal/int.crl
+authorityInfoAccess    = OCSP;URI:http://ocsp.lab.cc.internal:8888, caIssuers;URI:http://ca.lab.cc.internal/int.crt
+
+# Clientes: utilizadores da VPN e clientes TLS mútuos (1 ano)
+[ client_cert ]
+basicConstraints       = critical, CA:FALSE
+keyUsage               = critical, digitalSignature
+extendedKeyUsage       = clientAuth
+subjectKeyIdentifier   = hash
+authorityKeyIdentifier = keyid:always
+crlDistributionPoints  = URI:http://ca.lab.cc.internal/int.crl
+authorityInfoAccess    = OCSP;URI:http://ocsp.lab.cc.internal:8888, caIssuers;URI:http://ca.lab.cc.internal/int.crt
+
+# Responder OCSP delegado: só assina respostas OCSP; noCheck evita verificar o próprio estado
+[ ocsp_cert ]
+basicConstraints       = critical, CA:FALSE
+keyUsage               = critical, digitalSignature
+extendedKeyUsage       = critical, OCSPSigning
+subjectKeyIdentifier   = hash
+authorityKeyIdentifier = keyid:always
+noCheck                = ignored

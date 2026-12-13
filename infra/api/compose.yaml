@@ -1,0 +1,19 @@
+# API na vm-core. Só a vm-edge (WAF) chega à porta 8000 (política da vm-fw).
+name: api
+services:
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    extra_hosts:
+      - "db.lab.cc.internal:172.28.30.10"
+    environment:
+      CC_TRUSTED_PROXY: 172.28.10.10   # só o WAF pode indicar o IP do cliente (X-Forwarded-For)
+    volumes:
+      - /etc/cc/api/tls:/tls:ro             # fullchain.pem, server.key, root.crt
+      - /etc/cc/api/secrets:/run/secrets:ro # db-cc_app.pass, enc.key, idx.key, jwt.key
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped

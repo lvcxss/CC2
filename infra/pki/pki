@@ -1,0 +1,268 @@
+#!/usr/bin/env bash
+# Gestão da PKI do laboratório de CC na vm-pki (correr com sudo).
+#
+#   pki setup                         cria o utilizador ca, a CA raiz, a CA intermédia,
+#                                     o signatário OCSP, as CRL e arranca ocsp + crl
+#   pki issue server NOME [SAN...]    emite certificado de servidor (CN NOME.lab.cc.internal)
+#   pki issue client NOME             emite certificado de cliente (ex.: utilizador VPN)
+#   pki renew NOME                    reemite com a mesma chave e revoga o anterior (superseded)
+#   pki revoke NOME [motivo]          revoga (keyCompromise, superseded, cessationOfOperation…)
+#   pki crl                           regenera e publica a CRL da CA intermédia
+#   pki verify NOME                   verifica cadeia + CRL + OCSP
+#   pki list                          lista os certificados emitidos (V válido, R revogado)
+#   pki export NOME                   envia para stdout um tar com chave, certificado e cadeia
+#
+# Opções: CSR=ficheiro (pki issue) assina um pedido gerado no próprio serviço, sem que a
+# chave privada passe pela CA. ROOT_CA_PASS: palavra-passe da chave da raiz (senão pergunta).
+set -euo pipefail
+umask 077
+cd /
+
+PKI=/srv/pki
+APP=/opt/pki
+CA_USER=ca
+DOMAIN=lab.cc.internal
+ORG="CC Lab"
+OCSP_URL=http://ocsp.$DOMAIN:8888
+# int.cnf usa $ENV::SAN; tem de existir sempre que o OpenSSL lê a configuração.
+export SAN=${SAN:-DNS:unused.$DOMAIN}
+
+die() { echo "pki: $*" >&2; exit 1; }
+log() { echo "pki: $*" >&2; }
+as_ca() { runuser -u "$CA_USER" -- "$@"; }
+root_ossl() { as_ca openssl "$@" -config "$PKI/root/openssl.cnf"; }
+int_ca() { as_ca openssl ca -config "$PKI/int/openssl.cnf" "$@"; }
+compose() {
+  CA_UID=$(id -u "$CA_USER") CA_GID=$(id -g "$CA_USER") \
+    docker compose -p pki -f "$APP/compose.yaml" "$@"
+}
+
+root_pass() {
+  [ -n "${ROOT_CA_PASS:-}" ] && { export ROOT_CA_PASS; return; }
+  [ -r /dev/tty ] || die "define ROOT_CA_PASS ou corre com ssh -t"
+  read -rsp "Palavra-passe da chave da CA raiz: " ROOT_CA_PASS </dev/tty; echo >&2
+  export ROOT_CA_PASS
+}
+
+init_ca_dir() { # DIR
+  install -d -o "$CA_USER" -g "$CA_USER" -m 0700 "$1" "$1/private" "$1/newcerts" "$1/crl"
+  [ -f "$1/index.txt" ] || as_ca sh -c "umask 077; : > '$1/index.txt'; echo 'unique_subject = no' > '$1/index.txt.attr'; echo 1000 > '$1/serial'; echo 1000 > '$1/crlnumber'"
+}
+
+setup() {
+  id "$CA_USER" >/dev/null 2>&1 || useradd --system --home-dir "$PKI" --no-create-home --shell /usr/sbin/nologin "$CA_USER"
+  install -d -o root -g root -m 0755 "$PKI"
+  init_ca_dir "$PKI/root"
+  init_ca_dir "$PKI/int"
+  install -d -o "$CA_USER" -g "$CA_USER" -m 0700 "$PKI/issued" "$PKI/ocsp"
+  install -d -o "$CA_USER" -g "$CA_USER" -m 0755 "$PKI/public"
+  install -o root -g root -m 0644 "$APP/root.cnf" "$PKI/root/openssl.cnf"
+  install -o root -g root -m 0644 "$APP/int.cnf" "$PKI/int/openssl.cnf"
+
+  if [ ! -f "$PKI/root/root.crt" ]; then
+    root_pass
+    log "a gerar a CA raiz (RSA-4096, chave cifrada com AES-256)"
+    as_ca openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096 \
+      -aes-256-cbc -pass env:ROOT_CA_PASS -out "$PKI/root/private/root.key"
+    root_ossl req -new -x509 -key "$PKI/root/private/root.key" -passin env:ROOT_CA_PASS \
+      -sha384 -days 3650 -subj "/O=$ORG/CN=CC Lab Root CA" -extensions v3_root \
+      -out "$PKI/root/root.crt"
+  fi
+
+  if [ ! -f "$PKI/int/int.crt" ]; then
+    root_pass
+    log "a gerar a CA intermédia (RSA-4096) assinada pela raiz"
+    as_ca openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096 -out "$PKI/int/private/int.key"
+    root_ossl req -new -key "$PKI/int/private/int.key" -subj "/O=$ORG/CN=CC Lab Issuing CA" \
+      -out "$PKI/int/int.csr"
+    as_ca openssl ca -batch -notext -config "$PKI/root/openssl.cnf" -passin env:ROOT_CA_PASS \
+      -extensions v3_issuing -in "$PKI/int/int.csr" -out "$PKI/int/int.crt"
+    log "a gerar a CRL da raiz (válida 365 dias)"
+    as_ca openssl ca -batch -config "$PKI/root/openssl.cnf" -passin env:ROOT_CA_PASS \
+      -gencrl -out "$PKI/root/crl/root.crl.pem"
+  fi
+
+  if [ ! -f "$PKI/issued/ocsp/cert.pem" ]; then
+    issue ocsp_cert ocsp 365 "" >/dev/null
+  fi
+  as_ca install -m 0600 "$PKI/issued/ocsp/cert.pem" "$PKI/ocsp/ocsp.crt"
+  as_ca install -m 0600 "$PKI/issued/ocsp/key.pem" "$PKI/ocsp/ocsp.key"
+  as_ca install -m 0600 "$PKI/int/int.crt" "$PKI/ocsp/int.pem"
+
+  gen_crl
+  compose up -d --build --quiet-pull
+  sync_ocsp
+  log "PKI pronta. Cadeia publicada em http://ca.$DOMAIN/chain.pem"
+}
+
+# issue PERFIL NOME DIAS SAN -> /srv/pki/issued/NOME/{key.pem,req.csr,cert.pem,fullchain.pem}
+issue() {
+  local profile=$1 name=$2 days=$3 san=$4 d=$PKI/issued/$2 cn
+  [[ $name =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "nome inválido: $name"
+  [ ! -f "$d/cert.pem" ] || die "$name já tem certificado (usa renew ou revoke)"
+  cn=$name; [ "$profile" = server_cert ] && cn=$name.$DOMAIN
+  as_ca install -d -m 0700 "$d"
+  if [ -n "${CSR:-}" ]; then
+    install -o "$CA_USER" -g "$CA_USER" -m 0600 "$CSR" "$d/req.csr"
+    as_ca openssl req -in "$d/req.csr" -verify -noout || die "CSR inválido"
+  else
+    [ -f "$d/key.pem" ] || as_ca openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$d/key.pem"
+    as_ca openssl req -new -key "$d/key.pem" -subj "/O=$ORG/CN=$cn" -out "$d/req.csr" \
+      -config "$PKI/int/openssl.cnf"
+  fi
+  as_ca sh -c "echo '$profile $days' > '$d/profile'; echo '$san' > '$d/san'"
+  SAN=${san:-$SAN} int_ca -batch -notext -extensions "$profile" -days "$days" \
+    -in "$d/req.csr" -out "$d/cert.pem"
+  as_ca sh -c "cat '$d/cert.pem' '$PKI/int/int.crt' > '$d/fullchain.pem'"
+  sync_ocsp
+  log "emitido $name (série $(serial "$d/cert.pem"), $days dias)"
+  echo "$d/cert.pem"
+}
+
+serial() { openssl x509 -in "$1" -noout -serial | cut -d= -f2; }
+
+cmd_issue() {
+  local kind=${1:-} name=${2:-} san
+  [ -n "$name" ] || die "uso: pki issue server|client NOME [SAN...]"
+  shift 2
+  case $kind in
+    server)
+      san="DNS:$name.$DOMAIN"
+      for extra in "$@"; do
+        case $extra in DNS:*|IP:*) san="$san,$extra" ;; *) die "SAN deve começar por DNS: ou IP:" ;; esac
+      done
+      issue server_cert "$name" 90 "$san" ;;
+    client) issue client_cert "$name" 365 "" ;;
+    *) die "tipo deve ser server ou client" ;;
+  esac
+}
+
+revoke() { # NOME MOTIVO [CERT]
+  local name=$1 reason=${2:-keyCompromise} cert=${3:-$PKI/issued/$1/cert.pem}
+  [ -f "$cert" ] || die "não existe certificado para $name"
+  int_ca -revoke "$cert" -crl_reason "$reason"
+  log "revogado $name (série $(serial "$cert"), motivo $reason)"
+  gen_crl
+  sync_ocsp
+}
+
+cmd_revoke() {
+  local name=${1:-} d
+  [ -n "$name" ] || die "uso: pki revoke NOME [motivo]"
+  d=$PKI/issued/$name
+  revoke "$name" "${2:-keyCompromise}"
+  as_ca mv "$d/cert.pem" "$d/revoked-$(serial "$d/cert.pem").pem"
+  # A chave deixa de ser de confiança: a próxima emissão gera uma nova.
+  as_ca rm -f "$d/fullchain.pem" "$d/key.pem" "$d/req.csr"
+}
+
+cmd_renew() {
+  local name=${1:-} d profile days san old
+  [ -n "$name" ] || die "uso: pki renew NOME"
+  d=$PKI/issued/$name
+  [ -f "$d/cert.pem" ] || die "não existe certificado ativo para $name"
+  read -r profile days < "$d/profile"
+  san=$(cat "$d/san")
+  old=$d/old-$(serial "$d/cert.pem").pem
+  as_ca mv "$d/cert.pem" "$old"
+  CSR="" issue "$profile" "$name" "$days" "$san" >/dev/null
+  revoke "$name" superseded "$old"
+  echo "$d/cert.pem"
+}
+
+gen_crl() {
+  int_ca -gencrl -out "$PKI/int/crl/int.crl.pem"
+  publish
+}
+
+publish() {
+  local p=$PKI/public
+  as_ca sh -c "
+    umask 022
+    install -m 0644 '$PKI/root/root.crt' '$p/root.crt'
+    install -m 0644 '$PKI/int/int.crt' '$p/int.pem'
+    openssl x509 -in '$PKI/int/int.crt' -outform DER -out '$p/int.crt'
+    cat '$PKI/int/int.crt' '$PKI/root/root.crt' > '$p/chain.pem'
+    openssl crl -in '$PKI/root/crl/root.crl.pem' -outform DER -out '$p/root.crl'
+    openssl crl -in '$PKI/int/crl/int.crl.pem' -outform DER -out '$p/int.crl'
+    cat '$PKI/root/crl/root.crl.pem' '$PKI/int/crl/int.crl.pem' > '$p/crls.pem'
+  "
+}
+
+# O responder OpenSSL só lê o índice ao arrancar: copiar e reiniciar (relatório 1, 2.2.1).
+sync_ocsp() {
+  as_ca install -m 0600 "$PKI/int/index.txt" "$PKI/ocsp/index.txt"
+  if compose ps --status running -q ocsp 2>/dev/null | grep -q .; then
+    compose restart ocsp >/dev/null 2>&1
+    # Pronto quando responde, através do nginx, a um pedido OCSP real.
+    local i
+    for i in $(seq 20); do
+      openssl ocsp -issuer "$PKI/public/int.pem" -serial 0x1000 -url http://127.0.0.1:8888 \
+        -noverify -timeout 2 >/dev/null 2>&1 && return
+      sleep 0.5
+    done
+    log "aviso: o responder OCSP não voltou a aceitar ligações"
+  fi
+}
+
+cmd_verify() {
+  local name=${1:-} cert
+  [ -n "$name" ] || die "uso: pki verify NOME"
+  cert=$PKI/issued/$name/cert.pem
+  [ -f "$cert" ] || cert=$(ls -t "$PKI"/issued/"$name"/revoked-*.pem 2>/dev/null | head -1 || true)
+  [ -n "$cert" ] && [ -f "$cert" ] || die "não existe certificado para $name"
+  echo "== $name: série $(serial "$cert")"
+  openssl x509 -in "$cert" -noout -subject -issuer -dates -ext subjectAltName,extendedKeyUsage 2>/dev/null | sed 's/^/   /'
+  echo "== cadeia + CRL"
+  local verify_output ocsp_output verify_ok=1 ocsp_ok=1
+  if verify_output=$(openssl verify -CAfile "$PKI/public/root.crt" -untrusted "$PKI/public/int.pem" \
+      -crl_check_all -CRLfile "$PKI/public/crls.pem" "$cert" 2>&1); then
+    printf '%s\n' "$verify_output"
+  else
+    printf '%s\n' "$verify_output" >&2
+    verify_ok=0
+  fi
+  echo "== OCSP ($OCSP_URL)"
+  if ocsp_output=$(LC_ALL=C openssl ocsp -timeout 15 -issuer "$PKI/public/int.pem" -cert "$cert" -url "$OCSP_URL" \
+      -CAfile "$PKI/public/chain.pem" 2>&1); then
+    printf '%s\n' "$ocsp_output"
+    # OpenSSL pode devolver zero mesmo para um estado revoked ou unknown.
+    grep -Fxq 'Response verify OK' <<<"$ocsp_output" || ocsp_ok=0
+    grep -Fxq "$cert: good" <<<"$ocsp_output" || ocsp_ok=0
+  else
+    printf '%s\n' "$ocsp_output" >&2
+    ocsp_ok=0
+  fi
+  if [ "$verify_ok" -ne 1 ] || [ "$ocsp_ok" -ne 1 ]; then
+    die "cadeia/CRL ou OCSP rejeitou o certificado $name"
+  fi
+}
+
+cmd_list() {
+  printf 'E  SÉRIE  %-24s %s\n' SUJEITO DATA
+  awk -F'\t' '{ n = split($6, s, "CN="); printf "%s  %s   %-24s %s\n", $1, $4, s[n], ($1 == "R" ? "revogado " $3 : "expira " $2) }' \
+    "$PKI/int/index.txt"
+}
+
+cmd_export() {
+  local name=${1:-} d
+  [ -n "$name" ] || die "uso: pki export NOME"
+  d=$PKI/issued/$name
+  [ -f "$d/cert.pem" ] || die "não existe certificado ativo para $name"
+  local files=(cert.pem fullchain.pem)
+  [ -f "$d/key.pem" ] && files+=(key.pem)
+  tar -C "$d" -cf - "${files[@]}" -C "$PKI/public" root.crt chain.pem crls.pem
+}
+
+[ "$(id -u)" -eq 0 ] || die "correr como root (sudo pki …)"
+case ${1:-} in
+  setup)  setup ;;
+  issue)  shift; cmd_issue "$@" ;;
+  renew)  shift; cmd_renew "$@" ;;
+  revoke) shift; cmd_revoke "$@" ;;
+  crl)    gen_crl; sync_ocsp ;;
+  verify) shift; cmd_verify "$@" ;;
+  list)   cmd_list ;;
+  export) shift; cmd_export "$@" ;;
+  *) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

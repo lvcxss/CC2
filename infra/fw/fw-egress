@@ -1,0 +1,35 @@
+#!/bin/sh
+# Abre ou fecha, por tempo limitado, a saída HTTP/HTTPS de uma VM interna (vm-fw).
+#   sudo fw-egress open vm-core 2h     |  sudo fw-egress open all 1d
+#   sudo fw-egress close vm-core       |  sudo fw-egress close all
+#   sudo fw-egress list
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+ip_of() {
+  case $1 in
+    vm-edge) echo 172.28.10.10 ;;
+    vm-core) echo 172.28.20.10 ;;
+    vm-db)   echo 172.28.30.10 ;;
+    vm-pki)  echo 172.28.40.10 ;;
+    all)     echo 172.28.10.10 172.28.20.10 172.28.30.10 172.28.40.10 ;;
+    *) echo "VM desconhecida: $1" >&2; exit 2 ;;
+  esac
+}
+
+case ${1:-} in
+  open)
+    [ -n "${2:-}" ] || { echo "uso: fw-egress open VM|all [duração]" >&2; exit 2; }
+    for ip in $(ip_of "$2"); do
+      nft delete element inet filter egress "{ $ip }" 2>/dev/null || true
+      nft add element inet filter egress "{ $ip timeout ${3:-1h} }"
+    done ;;
+  close)
+    [ -n "${2:-}" ] || { echo "uso: fw-egress close VM|all" >&2; exit 2; }
+    for ip in $(ip_of "$2"); do
+      nft delete element inet filter egress "{ $ip }" 2>/dev/null || true
+    done ;;
+  list) ;;
+  *) sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac
+nft list set inet filter egress | sed -n '/elements/,/}/p'

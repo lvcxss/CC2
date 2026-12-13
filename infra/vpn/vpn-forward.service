@@ -1,0 +1,15 @@
+# O Docker põe a política FORWARD em DROP. Esta unidade só deixa passar o tráfego entre
+# o túnel e a DMZ; a política de acesso fica na vm-fw (os clientes não sofrem NAT).
+[Unit]
+Description=Encaminhamento dos clientes VPN (tun0 <-> dmz)
+After=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'iptables -C DOCKER-USER -i tun0 -o dmz -j ACCEPT 2>/dev/null || iptables -I DOCKER-USER -i tun0 -o dmz -j ACCEPT; iptables -C DOCKER-USER -i dmz -o tun0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || iptables -I DOCKER-USER -i dmz -o tun0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT'
+ExecStop=/bin/sh -c 'iptables -D DOCKER-USER -i tun0 -o dmz -j ACCEPT; iptables -D DOCKER-USER -i dmz -o tun0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT'
+
+[Install]
+WantedBy=docker.service multi-user.target

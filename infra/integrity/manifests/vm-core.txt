@@ -1,0 +1,5 @@
+# vm-core — configuração e artefactos de execução da API
+opt/cc/api/Dockerfile
+opt/cc/api/requirements.txt
+opt/cc/api/compose.yaml
+opt/cc/api/main.py

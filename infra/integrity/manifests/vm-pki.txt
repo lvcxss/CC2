@@ -1,0 +1,11 @@
+# vm-pki — configuração da CA e índices de certificados
+opt/pki/pki
+opt/pki/root.cnf
+opt/pki/int.cnf
+opt/pki/compose.yaml
+opt/pki/nginx.conf
+srv/pki/root/openssl.cnf
+srv/pki/int/openssl.cnf
+srv/pki/root/index.txt
+srv/pki/int/index.txt
+srv/pki/ocsp/index.txt

@@ -1,0 +1,3 @@
+# vm-db — configuração PostgreSQL e política de autenticação
+etc/postgresql/17/main/conf.d/cc.conf
+etc/postgresql/17/main/pg_hba.conf

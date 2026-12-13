@@ -1,0 +1,7 @@
+[Unit]
+Description=Atualizar a CRL usada pelo OpenVPN
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/crl-update

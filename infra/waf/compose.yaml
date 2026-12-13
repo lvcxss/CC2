@@ -1,0 +1,40 @@
+# WAF na vm-edge: nginx + ModSecurity v3 + OWASP CRS (modo de bloqueio).
+# Recebe HTTPS (TLS 1.3) da vm-fw (DNAT de 192.168.122.10:443) e encaminha para a API
+# por HTTPS, validando a cadeia (raiz do laboratório) e o nome api.lab.cc.internal.
+name: waf
+services:
+  waf:
+    image: owasp/modsecurity-crs:nginx-alpine
+    ports:
+      - "443:8443"            # só HTTPS; a porta HTTP 8080 do contentor não é publicada
+    extra_hosts:
+      - "api.lab.cc.internal:172.28.20.10"
+    environment:
+      # TLS para o cliente
+      SSL_CERT_FILE: /tls/fullchain.pem
+      SSL_CERT_KEY_FILE: /tls/server.key
+      SSL_PROTOCOLS: TLSv1.3
+      SSL_OCSP_STAPLING: "off"
+      SERVER_NAME: waf.lab.cc.internal
+      # TLS para a API, com validação do certificado e do nome
+      BACKEND: https://api.lab.cc.internal:8000
+      PROXY_SSL: "on"
+      PROXY_SSL_VERIFY: "on"
+      PROXY_SSL_SERVER_NAME: "on"
+      PROXY_SSL_VERIFY_DEPTH: "2"
+      PROXY_SSL_CA_CERT_FILE: /tls/root.crt
+      PROXY_SSL_PROTOCOLS: TLSv1.3
+      PROXY_TIMEOUT: 30s
+      # ModSecurity / CRS: bloqueio com nível de paranoia 1, limiar de anomalia 5
+      MODSEC_RULE_ENGINE: "on"
+      BLOCKING_PARANOIA: "1"
+      ANOMALY_INBOUND: "5"
+      ANOMALY_OUTBOUND: "4"
+      ALLOWED_METHODS: GET HEAD POST
+      MODSEC_AUDIT_LOG_FORMAT: JSON
+    volumes:
+      - /etc/cc/waf/tls:/tls:ro
+      - ./security-headers.conf:/etc/nginx/conf.d/security-headers.conf:ro
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped

@@ -1,0 +1,7 @@
+# /etc/pam.d/openvpn — o cliente envia <palavra-passe><código TOTP de 6 dígitos>.
+# pam_google_authenticator valida e retira os 6 últimos dígitos e passa o resto
+# (forward_pass) a pam_unix, que valida a palavra-passe do sistema.
+# O segredo fica em /etc/openvpn/totp/<utilizador> porque o serviço corre com ProtectHome.
+auth    required pam_google_authenticator.so secret=/etc/openvpn/totp/${USER} user=root forward_pass
+auth    required pam_unix.so use_first_pass
+account required pam_unix.so

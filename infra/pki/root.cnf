@@ -1,0 +1,45 @@
+# CA raiz do laboratório de CC. Só assina a CA intermédia e a sua própria CRL.
+# A chave está cifrada (AES-256) com uma palavra-passe que não fica na VM ("offline").
+
+[ ca ]
+default_ca = root_ca
+
+[ root_ca ]
+dir               = /srv/pki/root
+database          = $dir/index.txt
+serial            = $dir/serial
+crlnumber         = $dir/crlnumber
+new_certs_dir     = $dir/newcerts
+certificate       = $dir/root.crt
+private_key       = $dir/private/root.key
+default_md        = sha384
+default_days      = 1825
+default_crl_days  = 365
+preserve          = no
+copy_extensions   = none
+policy            = policy_ca
+
+[ policy_ca ]
+organizationName  = supplied
+commonName        = supplied
+
+[ req ]
+distinguished_name = req_dn
+string_mask        = utf8only
+default_md         = sha384
+
+[ req_dn ]
+
+# Certificado autoassinado da raiz
+[ v3_root ]
+basicConstraints       = critical, CA:TRUE
+keyUsage               = critical, keyCertSign, cRLSign
+subjectKeyIdentifier   = hash
+
+# CA intermédia: só pode emitir certificados finais (pathlen:0)
+[ v3_issuing ]
+basicConstraints       = critical, CA:TRUE, pathlen:0
+keyUsage               = critical, keyCertSign, cRLSign
+subjectKeyIdentifier   = hash
+authorityKeyIdentifier = keyid:always
+crlDistributionPoints  = URI:http://ca.lab.cc.internal/root.crl
